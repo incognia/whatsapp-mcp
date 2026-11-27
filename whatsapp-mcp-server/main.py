@@ -45,11 +45,17 @@ READ_ONLY = os.environ.get("WHATSAPP_READ_ONLY", "").strip().lower() in ("true",
 mcp = FastMCP("whatsapp", instructions=INSTRUCTIONS)
 
 
+def read_tool():
+    """Register a tool. Results go out as text content, as they always have: the tools' return
+    annotations are loose, and validating structured output against them would reject valid results."""
+    return mcp.tool(structured_output=False)
+
+
 def writing_tool():
     """Register a tool that sends or changes listeners, unless the server is read-only."""
-    return (lambda fn: fn) if READ_ONLY else mcp.tool()
+    return (lambda fn: fn) if READ_ONLY else read_tool()
 
-@mcp.tool()
+@read_tool()
 def search_contacts(query: str) -> List[Dict[str, Any]]:
     """Search WhatsApp contacts by name or phone number.
 
@@ -65,7 +71,7 @@ def search_contacts(query: str) -> List[Dict[str, Any]]:
     contacts = whatsapp_search_contacts(query)
     return contacts
 
-@mcp.tool()
+@read_tool()
 def list_messages(
     after: Optional[str] = None,
     before: Optional[str] = None,
@@ -106,7 +112,7 @@ def list_messages(
     )
     return messages
 
-@mcp.tool()
+@read_tool()
 def list_chats(
     query: Optional[str] = None,
     limit: int = 20,
@@ -134,7 +140,7 @@ def list_chats(
     )
     return chats
 
-@mcp.tool()
+@read_tool()
 def get_chat(chat_jid: str, include_last_message: bool = True) -> Dict[str, Any]:
     """Get WhatsApp chat metadata by JID.
     
@@ -145,7 +151,7 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> Dict[str, Any]
     chat = whatsapp_get_chat(chat_jid, include_last_message)
     return chat
 
-@mcp.tool()
+@read_tool()
 def get_direct_chat_by_contact(sender_phone_number: str) -> Dict[str, Any]:
     """Get WhatsApp chat metadata by sender phone number.
     
@@ -155,7 +161,7 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> Dict[str, Any]:
     chat = whatsapp_get_direct_chat_by_contact(sender_phone_number)
     return chat
 
-@mcp.tool()
+@read_tool()
 def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Dict[str, Any]]:
     """Get all WhatsApp chats involving the contact.
     
@@ -167,7 +173,7 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Dict[str
     chats = whatsapp_get_contact_chats(jid, limit, page)
     return chats
 
-@mcp.tool()
+@read_tool()
 def get_last_interaction(jid: str) -> str:
     """Get most recent WhatsApp message involving the contact.
     
@@ -177,7 +183,7 @@ def get_last_interaction(jid: str) -> str:
     message = whatsapp_get_last_interaction(jid)
     return message
 
-@mcp.tool()
+@read_tool()
 def get_message_context(
     message_id: str,
     before: int = 5,
@@ -263,7 +269,7 @@ def send_audio_message(recipient: str, media_path: str) -> Dict[str, Any]:
         "message": status_message
     }
 
-@mcp.tool()
+@read_tool()
 def download_media(message_id: str, chat_jid: str) -> Dict[str, Any]:
     """Download media from a WhatsApp message and get the local file path.
     
@@ -288,7 +294,7 @@ def download_media(message_id: str, chat_jid: str) -> Dict[str, Any]:
             "message": "Failed to download media"
         }
 
-@mcp.tool()
+@read_tool()
 def request_chat_history(chat_jid: str, count: int = 50, wait_seconds: int = 20) -> Dict[str, Any]:
     """Load older messages for one chat from the phone (on-demand history backfill).
 
@@ -394,14 +400,14 @@ def create_listener(
     return whatsapp_create_listener(listener)
 
 
-@mcp.tool()
+@read_tool()
 def list_listeners() -> Dict[str, Any]:
     """List message listeners with their criteria, whether they have a secret (never the
     secret itself), masked webhook URLs and the outcome of each one's last delivery."""
     return whatsapp_list_listeners()
 
 
-@mcp.tool()
+@read_tool()
 def delete_listener(listener_id: int) -> Dict[str, Any]:
     """Delete a message listener and its delivery log.
 
