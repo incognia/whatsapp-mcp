@@ -224,7 +224,7 @@ deploy/run-with-env.sh /usr/bin/env WHATSAPP_MCP_TRANSPORT=http uv --directory w
 
 The remote MCP server prints the address it serves on. Closing either terminal disconnects the remote client.
 
-To keep them running as launchd agents instead, link the WhatsApp session once from a terminal first (launchd cannot show the QR code). Then copy the two examples from `deploy/launchd/`, drop `.example` from their names, replace the `/Users/ana/Code/whatsapp-mcp` paths and the `uv` path (`which uv`) with yours, and load them:
+To keep them running as launchd agents instead (the clone must be outside iCloud Drive, see Known limitations), link the WhatsApp session once from a terminal first (launchd cannot show the QR code). Then copy the two examples from `deploy/launchd/`, drop `.example` from their names, replace the `/Users/ana/Code/whatsapp-mcp` paths and the `uv` path (`which uv`) with yours, and load them:
 
 ```bash
 cp deploy/launchd/com.example.whatsapp-bridge.plist.example ~/Library/LaunchAgents/com.example.whatsapp-bridge.plist
@@ -247,7 +247,7 @@ Logs go to `~/Library/Logs/whatsapp-bridge.log` and `~/Library/Logs/whatsapp-mcp
 
 **Known limitations**:
 
-- `~/Code` or your clone may live in iCloud Drive: mark the folder **Keep Downloaded**, or launchd may start slowly or fail on evicted files (the binary, `.venv`).
+- macOS does not let launchd agents read iCloud Drive: if your clone lives there, the units fail with `Operation not permitted` in their log, even with every file downloaded. Run the bridge and the remote MCP server from a terminal (step 4), or keep the clone they run from outside iCloud Drive.
 - Shop bots often answer with interactive or button messages, whose text may be missing from `list_messages` (upstream [#45](https://github.com/lharries/whatsapp-mcp/issues/45)).
 
 ## Configuration
