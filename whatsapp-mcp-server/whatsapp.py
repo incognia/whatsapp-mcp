@@ -13,7 +13,34 @@ import audio
 MESSAGES_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'whatsapp-bridge', 'store', 'messages.db')
 # whatsmeow's own store (contacts and LID map), owned by the bridge: only ever opened read-only
 WHATSMEOW_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'whatsapp-bridge', 'store', 'whatsapp.db')
-WHATSAPP_API_BASE_URL = "http://localhost:8080/api"
+# The bridge's REST API: WHATSAPP_API_BASE_URL overrides the address (read on every call)
+DEFAULT_API_BASE_URL = "http://127.0.0.1:8080/api"
+
+
+def api_base_url() -> str:
+    """The bridge's base URL, from WHATSAPP_API_BASE_URL or the loopback default."""
+    return os.environ.get("WHATSAPP_API_BASE_URL", "").strip().rstrip("/") or DEFAULT_API_BASE_URL
+
+
+def bridge_token() -> Optional[str]:
+    """The bearer token for the bridge, or None.
+
+    Served over HTTP to a remote client, the server always uses WHATSAPP_REMOTE_TOKEN, so the bridge
+    applies its remote profile; otherwise WHATSAPP_API_TOKEN, or its former name WEBHOOK_ADMIN_TOKEN.
+    """
+    if os.environ.get("WHATSAPP_MCP_TRANSPORT", "").strip().lower() == "http":
+        return os.environ.get("WHATSAPP_REMOTE_TOKEN", "").strip() or None
+    for name in ("WHATSAPP_API_TOKEN", "WEBHOOK_ADMIN_TOKEN"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return None
+
+
+def bridge_headers() -> Dict[str, str]:
+    """Authorization header for every bridge call (empty when no token is configured)."""
+    token = bridge_token()
+    return {"Authorization": f"Bearer {token}"} if token else {}
 
 CONTACT_SEARCH_LIMIT = 50
 
@@ -823,7 +850,7 @@ def send_message(recipient: str, message: str, mentions: Optional[List[str]] = N
         if not recipient:
             return False, "Recipient must be provided"
 
-        url = f"{WHATSAPP_API_BASE_URL}/send"
+        url = f"{api_base_url()}/send"
         payload = {
             "recipient": recipient,
             "message": message,
@@ -831,7 +858,7 @@ def send_message(recipient: str, message: str, mentions: Optional[List[str]] = N
         if mentions:
             payload["mentions"] = mentions
         
-        response = requests.post(url, json=payload)
+        response = requests.post(url, json=payload, headers=bridge_headers())
         
         # Check if the request was successful
         if response.status_code == 200:
@@ -859,13 +886,13 @@ def send_file(recipient: str, media_path: str) -> Tuple[bool, str]:
         if not os.path.isfile(media_path):
             return False, f"Media file not found: {media_path}"
         
-        url = f"{WHATSAPP_API_BASE_URL}/send"
+        url = f"{api_base_url()}/send"
         payload = {
             "recipient": recipient,
             "media_path": media_path
         }
         
-        response = requests.post(url, json=payload)
+        response = requests.post(url, json=payload, headers=bridge_headers())
         
         # Check if the request was successful
         if response.status_code == 200:
@@ -899,13 +926,13 @@ def send_audio_message(recipient: str, media_path: str) -> Tuple[bool, str]:
             except Exception as e:
                 return False, f"Error converting file to opus ogg. You likely need to install ffmpeg: {str(e)}"
         
-        url = f"{WHATSAPP_API_BASE_URL}/send"
+        url = f"{api_base_url()}/send"
         payload = {
             "recipient": recipient,
             "media_path": media_path
         }
         
-        response = requests.post(url, json=payload)
+        response = requests.post(url, json=payload, headers=bridge_headers())
         
         # Check if the request was successful
         if response.status_code == 200:
@@ -932,13 +959,13 @@ def download_media(message_id: str, chat_jid: str) -> Optional[str]:
         The local file path if download was successful, None otherwise
     """
     try:
-        url = f"{WHATSAPP_API_BASE_URL}/download"
+        url = f"{api_base_url()}/download"
         payload = {
             "message_id": message_id,
             "chat_jid": chat_jid
         }
         
-        response = requests.post(url, json=payload)
+        response = requests.post(url, json=payload, headers=bridge_headers())
         
         if response.status_code == 200:
             result = response.json()
@@ -969,9 +996,9 @@ def _backfill_call(method: str, **kwargs) -> Dict:
 
     Never raises: connection errors and non-JSON answers become `success: False` results.
     """
-    url = f"{WHATSAPP_API_BASE_URL}/history/backfill"
+    url = f"{api_base_url()}/history/backfill"
     try:
-        response = requests.request(method, url, timeout=35, **kwargs)
+        response = requests.request(method, url, timeout=35, headers=bridge_headers(), **kwargs)
     except requests.RequestException as e:
         return {"success": False, "message": f"Could not reach the WhatsApp bridge: {e}", "http_status": None}
     try:
@@ -998,14 +1025,11 @@ def get_chat_history_status(chat_jid: str) -> Dict:
 def _listener_request(method: str, path: str, json_body: Optional[Dict] = None) -> Dict:
     """Call the bridge's listener endpoints and return their JSON (validation errors included).
 
-    Sends WEBHOOK_ADMIN_TOKEN as a bearer token when it is set. Never raises.
+    Authenticates like every other bridge call (bridge_headers). Never raises.
     """
-    headers = {}
-    token = os.environ.get("WEBHOOK_ADMIN_TOKEN")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    headers = bridge_headers()
     try:
-        response = requests.request(method, f"{WHATSAPP_API_BASE_URL}/listeners{path}",
+        response = requests.request(method, f"{api_base_url()}/listeners{path}",
                                     json=json_body, headers=headers, timeout=30)
     except requests.RequestException as e:
         return {"success": False, "error": f"Could not reach the WhatsApp bridge: {e}"}
