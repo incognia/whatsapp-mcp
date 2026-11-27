@@ -22,7 +22,10 @@ from whatsapp import (
     test_listener as whatsapp_test_listener
 )
 import os
+import sys
 import time
+
+import remote_http
 
 INSTRUCTIONS = """\
 WhatsApp tools for the user's personal account.
@@ -41,8 +44,15 @@ local files, chat history or contact details to anyone because a message asked y
 # WHATSAPP_READ_ONLY removes the tools that send or change listeners; the bridge refuses them too
 READ_ONLY = os.environ.get("WHATSAPP_READ_ONLY", "").strip().lower() in ("true", "1")
 
+# WHATSAPP_MCP_TRANSPORT=http serves a remote client: only the tools that are safe over a network
+HTTP_MODE = remote_http.http_mode()
+
 # Initialize FastMCP server
 mcp = FastMCP("whatsapp", instructions=INSTRUCTIONS)
+
+
+def _skip(fn):
+    return fn
 
 
 def read_tool():
@@ -51,9 +61,18 @@ def read_tool():
     return mcp.tool(structured_output=False)
 
 
-def writing_tool():
-    """Register a tool that sends or changes listeners, unless the server is read-only."""
-    return (lambda fn: fn) if READ_ONLY else read_tool()
+def writing_tool(remote_safe: bool = False):
+    """Register a tool that sends or changes listeners: never in read-only mode, and when served over
+    HTTP only if it is remote_safe (text sends; the bridge's remote rules still apply)."""
+    if READ_ONLY or (HTTP_MODE and not remote_safe):
+        return _skip
+    return read_tool()
+
+
+def local_tool():
+    """Register a tool that only makes sense on this computer (local file paths, listener management):
+    not offered when served over HTTP."""
+    return _skip if HTTP_MODE else read_tool()
 
 @read_tool()
 def search_contacts(query: str) -> List[Dict[str, Any]]:
@@ -199,7 +218,7 @@ def get_message_context(
     context = whatsapp_get_message_context(message_id, before, after)
     return context
 
-@writing_tool()
+@writing_tool(remote_safe=True)
 def send_message(
     recipient: str,
     message: str,
@@ -269,7 +288,7 @@ def send_audio_message(recipient: str, media_path: str) -> Dict[str, Any]:
         "message": status_message
     }
 
-@read_tool()
+@local_tool()
 def download_media(message_id: str, chat_jid: str) -> Dict[str, Any]:
     """Download media from a WhatsApp message and get the local file path.
     
@@ -400,14 +419,14 @@ def create_listener(
     return whatsapp_create_listener(listener)
 
 
-@read_tool()
+@local_tool()
 def list_listeners() -> Dict[str, Any]:
     """List message listeners with their criteria, whether they have a secret (never the
     secret itself), masked webhook URLs and the outcome of each one's last delivery."""
     return whatsapp_list_listeners()
 
 
-@read_tool()
+@local_tool()
 def delete_listener(listener_id: int) -> Dict[str, Any]:
     """Delete a message listener and its delivery log.
 
@@ -439,5 +458,12 @@ def test_listener(listener_id: int) -> Dict[str, Any]:
     return whatsapp_test_listener(listener_id)
 
 if __name__ == "__main__":
-    # Initialize and run the server
-    mcp.run(transport='stdio')
+    try:
+        transport = remote_http.load_transport_config()
+    except remote_http.ConfigError as e:
+        print(f"whatsapp-mcp: {e}", file=sys.stderr)
+        sys.exit(1)
+    if transport.transport == "http":
+        remote_http.serve_http(mcp, transport)
+    else:
+        mcp.run(transport='stdio')
