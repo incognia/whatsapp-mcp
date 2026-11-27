@@ -174,23 +174,81 @@ def verify(secret: str, headers, body: bytes, tolerance: int = 300) -> bool:
 
 - `webhook_url` must be `http` or `https` with no embedded credentials; `https` is required except for `localhost` and private networks. Link-local and cloud metadata addresses (`169.254.169.254`), multicast, broadcast and the bridge's own API are refused, also after DNS resolution.
 - Without `WEBHOOK_ALLOWED_HOSTS`, webhooks may only target `localhost` and loopback or private-network IP addresses, so a listener created by a prompt injection cannot post your messages to the internet. To use a host name (even a local one such as `n8n.home.arpa`) or a public service, list it in `WEBHOOK_ALLOWED_HOSTS`; once set, only the listed hosts are allowed. Listeners saved before this rule are kept, but their deliveries fail with an error naming the setting until their host is listed.
-- The listener endpoints refuse requests with an `Origin` header, non-JSON bodies and unexpected `Host` headers, so a web page cannot create listeners. If you bind the API beyond loopback (`BIND_ADDR`), set `WEBHOOK_ADMIN_TOKEN` and send it as `Authorization: Bearer <token>`; without it, listener management is refused. The MCP server sends it too when `WEBHOOK_ADMIN_TOKEN` is set in its environment.
+- The listener endpoints refuse requests with an `Origin` header, non-JSON bodies and unexpected `Host` headers, so a web page cannot create listeners, and they refuse the restricted remote token (`WHATSAPP_REMOTE_TOKEN`). Bearer tokens are checked on every endpoint: see [API authentication](#api-authentication).
 - Secrets are write-only, URL query values are masked in answers, logs show only the scheme and host, and the delivery log never stores message content.
+
+### Remote access over Tailscale
+
+The MCP server can also serve a remote MCP client (for example an agent running in a cloud VM) over Streamable HTTP, reachable only through your [Tailscale](https://tailscale.com) network. The bridge stays on `127.0.0.1`; only the MCP server listens on this Mac's Tailscale address, and it requires a bearer token.
+
+What the remote client gets:
+
+- the read tools (with the same untrusted-content markers), `request_chat_history` and a text-only `send_message`. File and audio sends, media download and listener tools are not offered over HTTP;
+- sending only to the recipients in `WHATSAPP_REMOTE_SEND_ALLOWED` (none by default), at most `WHATSAPP_REMOTE_SEND_RATE` (default `10/60`), enforced by the bridge. `WHATSAPP_READ_ONLY`, `WHATSAPP_SEND_ALLOWED` and `WHATSAPP_SEND_RATE` apply on top.
+
+The bridge cannot know whether you approved a text: keep that approval step in the remote client's workflow. The allowlist and the rate limit bound the damage of a mistake or a prompt injection to the listed recipients.
+
+**1. Tailscale on the Mac.** Install Tailscale, sign in, and read the Mac's address:
+
+```bash
+tailscale ip -4
+```
+
+**2. Join the remote client's VM.** On the VM, install Tailscale and join the same tailnet (`tailscale up`, or an auth key from the Tailscale admin console), then approve the device in the admin console if your tailnet requires it. Some clients, such as Muse, reach tailnet services through their own proxy and ask you to approve the first request to each tailnet address: approve the Mac's address and port.
+
+**3. Settings.** Copy the example env file outside the repository, restrict it to your user, and fill it in (`WHATSAPP_MCP_BIND` is the address from step 1; generate the token with `openssl rand -hex 32`):
+
+```bash
+mkdir -p ~/Library/Application\ Support/whatsapp-mcp
+cp deploy/env.example ~/Library/Application\ Support/whatsapp-mcp/env
+chmod 600 ~/Library/Application\ Support/whatsapp-mcp/env
+```
+
+Start with `WHATSAPP_REMOTE_SEND_ALLOWED` empty. The file is read by `deploy/run-with-env.sh`, which refuses it unless it is mode `600`. Never commit it.
+
+**4. Run both as launchd agents.** Link the WhatsApp session once from a terminal first (launchd cannot show the QR code). Then copy the two examples from `deploy/launchd/`, drop `.example` from their names, replace the `/Users/ana/Code/whatsapp-mcp` paths and the `uv` path (`which uv`) with yours, and load them:
+
+```bash
+cp deploy/launchd/com.example.whatsapp-bridge.plist.example ~/Library/LaunchAgents/com.example.whatsapp-bridge.plist
+cp deploy/launchd/com.example.whatsapp-mcp-remote.plist.example ~/Library/LaunchAgents/com.example.whatsapp-mcp-remote.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.whatsapp-bridge.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.whatsapp-mcp-remote.plist
+```
+
+Logs go to `~/Library/Logs/whatsapp-bridge.log` and `~/Library/Logs/whatsapp-mcp-remote.log`. To stop one, `launchctl bootout gui/$(id -u)/com.example.whatsapp-mcp-remote`; to restart it after changing the env file, `launchctl kickstart -k gui/$(id -u)/com.example.whatsapp-mcp-remote`. Stopping the remote unit leaves the bridge working for local use.
+
+**5. Connect the remote client** to `http://<Tailscale address>:8765/mcp` with the header `Authorization: Bearer <WHATSAPP_REMOTE_TOKEN>`. Check that it can list chats and read a conversation; a send should be refused with `403` while the remote list is empty.
+
+**6. Allow sending**, only once reading works: add the recipients to `WHATSAPP_REMOTE_SEND_ALLOWED` (for example a shop's WhatsApp bot) and restart both units.
+
+**Rotating the token**: put a new value in the env file and restart both units; the old token stops working at once.
+
+**Re-linking**: WhatsApp unlinks the session after about 20 days without the phone online. The bridge log then asks for a QR code: stop the bridge unit, link from a terminal, and start the unit again.
+
+**Known limitations**:
+
+- `~/Code` or your clone may live in iCloud Drive: mark the folder **Keep Downloaded**, or launchd may start slowly or fail on evicted files (the binary, `.venv`).
+- Shop bots often answer with interactive or button messages, whose text may be missing from `list_messages` (upstream [#45](https://github.com/lharries/whatsapp-mcp/issues/45)).
 
 ## Configuration
 
-All settings are environment variables of the bridge (`WEBHOOK_ADMIN_TOKEN` and `WHATSAPP_READ_ONLY` also of the MCP server). Example: `WHATSAPP_SEND_RATE=10/60 ./whatsapp-bridge`.
+All settings are environment variables of the bridge (`WHATSAPP_API_TOKEN`, `WHATSAPP_REMOTE_TOKEN` and `WHATSAPP_READ_ONLY` also of the MCP server). Example: `WHATSAPP_SEND_RATE=10/60 ./whatsapp-bridge`.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BIND_ADDR` | `127.0.0.1` | Address of the REST API (port 8080). The API has no authentication and can read and send messages, so only change it on a network you trust |
+| `BIND_ADDR` | `127.0.0.1` | Address of the REST API (port 8080). Any address other than loopback needs `WHATSAPP_API_TOKEN`, or the bridge refuses to start; `0.0.0.0` or `::` also logs a warning |
+| `WHATSAPP_API_TOKEN` | (none) | Full-access bearer token. When set, every endpoint answers `401` without it; on loopback without it, local requests keep full access |
+| `WHATSAPP_REMOTE_TOKEN` | (none) | Restricted bearer token for a remote client (at least 32 characters, different from `WHATSAPP_API_TOKEN`): remote send rules, no listener management |
+| `WHATSAPP_API_BASE_URL` | `http://127.0.0.1:8080/api` | MCP server only: where it reaches the bridge. It sends `WHATSAPP_API_TOKEN` (or `WEBHOOK_ADMIN_TOKEN`) as a bearer token on every call; served over HTTP it sends `WHATSAPP_REMOTE_TOKEN` instead |
 | `WHATSAPP_MEDIA_ROOTS` | (any path without `..` outside `store/` and hidden folders) | Folders, separated by `:` (`;` on Windows), that media may be sent from |
 | `WHATSAPP_READ_ONLY` | off | `true` or `1` refuses every send and listener change in the bridge; set it for the MCP server too to hide those tools |
 | `WHATSAPP_SEND_RATE` | (no limit) | Maximum sends as `<per minute>/<per hour>`, for example `10/60`; `0` leaves a window unlimited |
 | `WHATSAPP_SEND_ALLOWED` | (anyone) | Comma-separated phone numbers or JIDs the bridge may send to |
+| `WHATSAPP_REMOTE_SEND_ALLOWED` | (none: no remote sends) | Comma-separated phone numbers or JIDs a client using `WHATSAPP_REMOTE_TOKEN` may send to, on top of `WHATSAPP_SEND_ALLOWED`. Empty means the remote client cannot send at all |
+| `WHATSAPP_REMOTE_SEND_RATE` | `10/60` | Maximum remote sends as `<per minute>/<per hour>`, counted apart from (and as well as) `WHATSAPP_SEND_RATE` |
 | `WHATSAPP_LOG_CONTENT` | off | `true` or `1` prints message text and filenames in the console, for local debugging |
 | `WEBHOOK_ALLOWED_HOSTS` | (local only) | Comma-separated host names, `*.domain` suffixes or IPs allowed as webhook targets; without it, only `localhost` and loopback or private IPs |
-| `WEBHOOK_ADMIN_TOKEN` | (none) | Bearer token for the listener endpoints; required when `BIND_ADDR` is not loopback |
+| `WEBHOOK_ADMIN_TOKEN` | (none) | Former name of `WHATSAPP_API_TOKEN`, still accepted; setting both to different values stops the bridge |
 | `WEBHOOK_QUEUE_SIZE` | `256` | Deliveries waiting at most |
 | `WEBHOOK_WORKERS` | `2` | Concurrent deliveries |
 | `WEBHOOK_TIMEOUT` | `10s` | Per-attempt timeout (seconds or a Go duration) |
@@ -216,6 +274,17 @@ These hold whatever the model asks, because every send and listener goes through
 - **Local-only webhooks**: listeners can only post to `localhost` and private-network IPs unless you list a host in `WEBHOOK_ALLOWED_HOSTS`.
 - **Marked content**: the MCP server tells the client that message text is third-party content, and returns each message's text between `<<message id=…>>` markers that a message cannot fake. This helps the model, but it is not a barrier.
 
+### API authentication
+
+The REST API can send messages and read media, so the bridge checks a bearer token (`Authorization: Bearer <token>`) on every endpoint, compared in constant time:
+
+- **Loopback, no token (the default)**: the local MCP server works with no configuration; nothing outside this computer can reach the API.
+- **`WHATSAPP_API_TOKEN` set**: every request needs it or gets `401`. Set it in the MCP server's environment too, so its calls carry it.
+- **`BIND_ADDR` other than loopback**: `WHATSAPP_API_TOKEN` is required, or the bridge refuses to start. A wildcard address (`0.0.0.0`, `::`) also logs a warning; prefer a single address.
+- **`WHATSAPP_REMOTE_TOKEN`**: a second, restricted token for a remote client (see [Remote access over Tailscale](#remote-access-over-tailscale)). It can download media and request history, cannot manage listeners, and sends only under the remote rules below.
+
+The start-up line says which tokens are set (`present` or `absent`); token values are never logged.
+
 ### Optional limits
 
 | Setting | Effect |
@@ -224,6 +293,7 @@ These hold whatever the model asks, because every send and listener goes through
 | `WHATSAPP_SEND_RATE=10/60` | Caps how much an injected loop can send, and keeps the account from looking like spam |
 | `WHATSAPP_SEND_ALLOWED=…` | Only these numbers or groups can receive messages |
 | `WHATSAPP_MEDIA_ROOTS=…` | Files can only be sent from these folders |
+| `WHATSAPP_REMOTE_SEND_ALLOWED=5215500000001` | A remote client (`WHATSAPP_REMOTE_TOKEN`) can send text only to these recipients, at most `WHATSAPP_REMOTE_SEND_RATE` (default `10/60`), and never files. Without it, remote clients cannot send |
 
 To set `WHATSAPP_READ_ONLY` for the MCP server in Claude Code, add `-e WHATSAPP_READ_ONLY=true` to the `claude mcp add` command (Claude Desktop and Cursor: an `"env"` entry in the server's JSON).
 
@@ -302,6 +372,10 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) before opening a pull request.
 - **"send rate limit reached (WHATSAPP_SEND_RATE)"**: wait for the `Retry-After` seconds, or raise or remove the limit.
 - **"recipient is not in WHATSAPP_SEND_ALLOWED"**: add the number or group JID to the allowlist, or unset it.
 - **"Refusing media_path: … hidden path component"** or **"… inside the bridge's store/"**: move the file to an ordinary folder, or add the hidden folder to `WHATSAPP_MEDIA_ROOTS` if you really mean to send from it. The bridge's own `store/` can never be sent.
+- **`401` from the bridge or the remote MCP server**: the bearer token is missing or wrong. Check `WHATSAPP_API_TOKEN` (local) or `WHATSAPP_REMOTE_TOKEN` (remote): the bridge and the remote MCP server must see the same value, and the remote client must send it as `Authorization: Bearer <token>`.
+- **"remote sending is off: WHATSAPP_REMOTE_SEND_ALLOWED is empty"** or **"recipient is not in WHATSAPP_REMOTE_SEND_ALLOWED"**: add the recipient to `WHATSAPP_REMOTE_SEND_ALLOWED` and restart the bridge. A `403` from a listener endpoint with the remote token is expected.
+- **The bridge refuses to start: "BIND_ADDR=… is not loopback and WHATSAPP_API_TOKEN is not set"**: set `WHATSAPP_API_TOKEN`, or go back to the default `BIND_ADDR`.
+- **The remote MCP server does not start, or its log shows the address cannot be assigned**: Tailscale is down or `WHATSAPP_MCP_BIND` is not this Mac's current `tailscale ip -4`; launchd retries every 30 seconds. `WHATSAPP_MCP_BIND=0.0.0.0` is always refused.
 - **"webhook_url host … is not local"**, or deliveries failing with **"refused by the webhook URL policy"**: list the webhook's host in `WEBHOOK_ALLOWED_HOSTS` and restart the bridge.
 
 For Claude Desktop integration issues, see the [MCP documentation](https://modelcontextprotocol.io/quickstart/server#claude-for-desktop-integration-issues).
