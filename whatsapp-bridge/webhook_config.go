@@ -24,7 +24,6 @@ var (
 // webhookConfig holds the WEBHOOK_* settings
 type webhookConfig struct {
 	allowedHosts []string
-	adminToken   string
 	queueSize    int
 	workers      int
 	timeout      time.Duration
@@ -64,7 +63,6 @@ func envInt(name string, def, minimum int) int {
 func loadWebhookConfig() webhookConfig {
 	return webhookConfig{
 		allowedHosts: parseAllowedHosts(os.Getenv("WEBHOOK_ALLOWED_HOSTS")),
-		adminToken:   os.Getenv("WEBHOOK_ADMIN_TOKEN"),
 		queueSize:    envInt("WEBHOOK_QUEUE_SIZE", 256, 1),
 		workers:      envInt("WEBHOOK_WORKERS", 2, 1),
 		timeout:      envDuration("WEBHOOK_TIMEOUT", 10*time.Second),
@@ -72,14 +70,14 @@ func loadWebhookConfig() webhookConfig {
 	}
 }
 
-// String describes the settings for the start-up log, never including the token
+// String describes the settings for the start-up log
 func (c webhookConfig) String() string {
 	allowed := "any"
 	if len(c.allowedHosts) > 0 {
 		allowed = strings.Join(c.allowedHosts, ",")
 	}
-	return fmt.Sprintf("workers=%d queue=%d timeout=%v max_age=%v allowed_hosts=%s admin_token=%v",
-		c.workers, c.queueSize, c.timeout, c.maxAge, allowed, c.adminToken != "")
+	return fmt.Sprintf("workers=%d queue=%d timeout=%v max_age=%v allowed_hosts=%s",
+		c.workers, c.queueSize, c.timeout, c.maxAge, allowed)
 }
 
 // selfAddrPort is the bridge's own API address, which webhooks must never target
@@ -106,9 +104,6 @@ func clientLIDLookup(client *whatsmeow.Client) lidLookup {
 func setupListeners(store *MessageStore, cfg webhookConfig, port int, logger waLog.Logger) {
 	bindAddr := restBindAddr()
 	logger.Infof("Message listeners: %s", cfg)
-	if cfg.adminToken == "" && !isLoopbackHost(bindAddr) {
-		logger.Warnf("BIND_ADDR=%s is not loopback and WEBHOOK_ADMIN_TOKEN is not set: listener endpoints will refuse every request", bindAddr)
-	}
 	listenerRegistry = NewListenerRegistry(cfg.maxAge, time.Now)
 	if err := listenerRegistry.Reload(store); err != nil {
 		logger.Warnf("Failed to load message listeners: %v", err)
@@ -123,7 +118,7 @@ func newListenerAPI(client *whatsmeow.Client, store *MessageStore, cfg webhookCo
 		store: store, registry: listenerRegistry, deliverer: webhookDeliverer,
 		policy:   urlPolicy{self: selfAddrPort(bindAddr, port), allowedHosts: cfg.allowedHosts},
 		lidToPN:  clientLIDLookup(client),
-		bindHost: bindAddr, adminToken: cfg.adminToken, now: time.Now,
+		bindHost: bindAddr, now: time.Now,
 		readOnly: sendGuardCfg.readOnly,
 	}
 }

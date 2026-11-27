@@ -1,10 +1,10 @@
 package main
 
 // REST endpoints to manage listeners. They are guarded against requests a browser could forge
-// (CSRF, DNS rebinding) and, beyond loopback, require WEBHOOK_ADMIN_TOKEN.
+// (CSRF, DNS rebinding) and refused to the remote profile; bearer tokens are checked for every
+// endpoint by requireAuth (api_auth.go).
 
 import (
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"mime"
@@ -19,15 +19,14 @@ const maxListenerBody = 64 << 10
 
 // listenerAPI holds what the listener endpoints need
 type listenerAPI struct {
-	store      *MessageStore
-	registry   *ListenerRegistry
-	deliverer  *Deliverer
-	policy     urlPolicy
-	lidToPN    lidLookup
-	bindHost   string
-	adminToken string
-	now        func() time.Time
-	readOnly   bool
+	store     *MessageStore
+	registry  *ListenerRegistry
+	deliverer *Deliverer
+	policy    urlPolicy
+	lidToPN   lidLookup
+	bindHost  string
+	now       func() time.Time
+	readOnly  bool
 }
 
 func isLoopbackHost(host string) bool {
@@ -61,14 +60,8 @@ func (api *listenerAPI) requireLocalAdmin(next http.HandlerFunc) http.HandlerFun
 			writeAPIError(w, http.StatusForbidden, "unexpected Host header")
 			return
 		}
-		if api.adminToken != "" {
-			token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if !ok || subtle.ConstantTimeCompare([]byte(token), []byte(api.adminToken)) != 1 {
-				writeAPIError(w, http.StatusUnauthorized, "a valid bearer token is required")
-				return
-			}
-		} else if !isLoopbackHost(api.bindHost) {
-			writeAPIError(w, http.StatusForbidden, "listener management needs WEBHOOK_ADMIN_TOKEN when the API is not bound to loopback")
+		if requestProfile(r) == profileRemote {
+			writeAPIError(w, http.StatusForbidden, "listener management is not allowed with WHATSAPP_REMOTE_TOKEN")
 			return
 		}
 		next(w, r)

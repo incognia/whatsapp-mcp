@@ -16,13 +16,15 @@ import (
 type apiHarness struct {
 	t      *testing.T
 	api    *listenerAPI
-	mux    *http.ServeMux
+	mux    http.Handler
 	store  *MessageStore
 	reg    *ListenerRegistry
 	header http.Header
 }
 
-func newAPIHarness(t *testing.T, bindHost, token string) *apiHarness {
+// newAPIHarness serves the listener routes behind requireAuth, as the bridge does; token is the
+// full-access token and remote the restricted one (empty for none)
+func newAPIHarness(t *testing.T, bindHost, token string, remote ...string) *apiHarness {
 	t.Helper()
 	store := openTestStore(t)
 	reg := NewListenerRegistry(15*time.Minute, time.Now)
@@ -30,11 +32,15 @@ func newAPIHarness(t *testing.T, bindHost, token string) *apiHarness {
 	t.Cleanup(func() { d.Shutdown(time.Second) })
 	api := &listenerAPI{
 		store: store, registry: reg, deliverer: d, policy: urlPolicy{self: testSelf},
-		lidToPN: testLIDLookup, bindHost: bindHost, adminToken: token, now: time.Now,
+		lidToPN: testLIDLookup, bindHost: bindHost, now: time.Now,
 	}
 	mux := http.NewServeMux()
 	registerListenerRoutes(mux, api)
-	return &apiHarness{t: t, api: api, mux: mux, store: store, reg: reg, header: http.Header{}}
+	auth := apiAuthConfig{apiToken: token, bindAddr: bindHost}
+	if len(remote) > 0 {
+		auth.remoteToken = remote[0]
+	}
+	return &apiHarness{t: t, api: api, mux: requireAuth(auth, mux), store: store, reg: reg, header: http.Header{}}
 }
 
 func (h *apiHarness) do(method, path, body string, mutate ...func(*http.Request)) (int, map[string]interface{}, http.Header) {
@@ -189,8 +195,10 @@ func TestListenerEndpointProtection(t *testing.T) {
 		t.Errorf("localhost Host: %d", code)
 	}
 
+	// (a LAN bind without a token does not start at all: see TestLoadAPIAuthConfig; even so,
+	// no request gets through)
 	lan := newAPIHarness(t, "0.0.0.0", "")
-	if code, _, _ = lan.do("GET", "/api/listeners", ""); code != 403 {
+	if code, _, _ = lan.do("GET", "/api/listeners", ""); code != 401 {
 		t.Errorf("LAN bind without token: %d", code)
 	}
 
@@ -203,6 +211,22 @@ func TestListenerEndpointProtection(t *testing.T) {
 	}
 	if code, _, _ = tok.do("GET", "/api/listeners", "", func(r *http.Request) { r.Header.Set("Authorization", "Bearer a-long-admin-token") }); code != 200 {
 		t.Errorf("valid token: %d", code)
+	}
+
+	const remote = "remote-token-0123456789-abcdefghij"
+	rem := newAPIHarness(t, "127.0.0.1", "", remote)
+	asRemote := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+remote) }
+	if code, _, _ = rem.do("GET", "/api/listeners", "", asRemote); code != 403 {
+		t.Errorf("remote token listing listeners: %d", code)
+	}
+	if code, _, _ = rem.do("POST", "/api/listeners", createBody, asRemote); code != 403 {
+		t.Errorf("remote token creating a listener: %d", code)
+	}
+	if n, _ := rem.store.CountListeners(); n != 0 {
+		t.Errorf("the remote token stored %d listeners", n)
+	}
+	if code, _, _ = rem.do("GET", "/api/listeners", ""); code != 200 {
+		t.Errorf("local request without a token next to a remote token: %d", code)
 	}
 }
 

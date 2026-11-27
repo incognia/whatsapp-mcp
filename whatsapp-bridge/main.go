@@ -996,22 +996,24 @@ func extractDirectPathFromURL(rawURL string) string {
 	return directPath
 }
 
-// Start a REST API server to expose the WhatsApp client functionality
-func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port int, logger waLog.Logger) {
-	// Handler for sending messages
+// newRESTHandler builds every REST route on one mux and returns it behind requireAuth (api_auth.go),
+// so no route can be served without authentication
+func newRESTHandler(client *whatsmeow.Client, messageStore *MessageStore, port int, logger waLog.Logger) http.Handler {
+	mux := http.NewServeMux()
+
 	// Message listeners and their webhooks
-	registerListenerRoutes(http.DefaultServeMux, newListenerAPI(client, messageStore, loadWebhookConfig(), port))
+	registerListenerRoutes(mux, newListenerAPI(client, messageStore, loadWebhookConfig(), port))
 
 	// On-demand history for one chat: POST requests it, GET reads its status
-	http.HandleFunc("/api/history/backfill", newClientBackfillService(client, messageStore).handleHistoryBackfill)
+	mux.HandleFunc("/api/history/backfill", newClientBackfillService(client, messageStore).handleHistoryBackfill)
 
-	http.HandleFunc("/api/send", newSendHandler(newSendGuard(sendGuardCfg, func(jid types.JID) types.JID { return resolveLID(client, jid) }, time.Now),
+	mux.HandleFunc("/api/send", newSendHandler(newSendGuard(sendGuardCfg, func(jid types.JID) types.JID { return resolveLID(client, jid) }, time.Now),
 		func(req SendMessageRequest) (bool, string) {
 			return sendWhatsAppMessage(client, messageStore, req.Recipient, req.Message, req.MediaPath, req.Mentions, logger)
 		}))
 
 	// Handler for downloading media
-	http.HandleFunc("/api/download", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/download", func(w http.ResponseWriter, r *http.Request) {
 		// Only allow POST requests
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -1061,19 +1063,23 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 		})
 	})
 
-	// Start the server. Bind to loopback only — the REST API has no auth and
-	// will send WhatsApp messages from the linked account on behalf of any caller.
-	// Binding to all interfaces (":port") would expose send/read to anyone on the
-	// same LAN (home WiFi, café, hotel), so we restrict to 127.0.0.1. The MCP
-	// server connects via http://localhost:{port} (whatsapp-mcp-server/whatsapp.py),
-	// which works unchanged. To opt into LAN exposure, set BIND_ADDR=0.0.0.0.
+	return requireAuth(apiAuthCfg, mux)
+}
+
+// Start a REST API server to expose the WhatsApp client functionality
+func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port int, logger waLog.Logger) {
+	handler := newRESTHandler(client, messageStore, port, logger)
+
+	// Start the server. It binds to loopback by default; any other BIND_ADDR needs
+	// WHATSAPP_API_TOKEN (checked at start-up by loadAPIAuthConfig), and every request
+	// goes through requireAuth.
 	bindAddr := restBindAddr()
 	serverAddr := fmt.Sprintf("%s:%d", bindAddr, port)
 	fmt.Printf("Starting REST API server on %s...\n", serverAddr)
 
 	// Run server in a goroutine so it doesn't block
 	go func() {
-		if err := http.ListenAndServe(serverAddr, nil); err != nil {
+		if err := http.ListenAndServe(serverAddr, handler); err != nil {
 			fmt.Printf("REST API server error: %v\n", err)
 		}
 	}()
@@ -1087,6 +1093,18 @@ func main() {
 	// Always use the bridge folder's store/ (where the MCP server reads it), whatever the
 	// directory the bridge is launched from, also under `go run`
 	useBridgeDir()
+
+	// REST API authentication: refuse to start on an unsafe configuration before linking
+	authCfg, err := loadAPIAuthConfig(os.Getenv, restBindAddr())
+	if err != nil {
+		logger.Errorf("%v", err)
+		os.Exit(1)
+	}
+	apiAuthCfg = authCfg
+	logger.Infof("REST API: %s", apiAuthCfg)
+	if isWildcardAddr(apiAuthCfg.bindAddr) {
+		logger.Warnf("BIND_ADDR=%s listens on every network this computer is on; prefer a single address such as the Tailscale IP", apiAuthCfg.bindAddr)
+	}
 
 	// Create database connection for storing session data
 	dbLog := waLog.Stdout("Database", "INFO", true)
