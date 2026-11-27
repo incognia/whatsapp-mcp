@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The MCP server served over HTTP to a remote client on the tailnet, as a launchd agent. Copy to
+  ~/Library/LaunchAgents/, drop ".example" from the name, and replace /Users/ana/Code/whatsapp-mcp
+  and the uv path (which uv) with yours. If Tailscale is not up yet, the bind fails and launchd
+  retries. See the README, "Remote access over Tailscale".
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.example.whatsapp-mcp-remote</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/ana/Code/whatsapp-mcp/deploy/run-with-env.sh</string>
+		<string>/usr/bin/env</string>
+		<string>WHATSAPP_MCP_TRANSPORT=http</string>
+		<string>/opt/homebrew/bin/uv</string>
+		<string>--directory</string>
+		<string>/Users/ana/Code/whatsapp-mcp/whatsapp-mcp-server</string>
+		<string>run</string>
+		<string>main.py</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<key>StandardOutPath</key>
+	<string>/Users/ana/Library/Logs/whatsapp-mcp-remote.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/ana/Library/Logs/whatsapp-mcp-remote.log</string>
+</dict>
+</plist>

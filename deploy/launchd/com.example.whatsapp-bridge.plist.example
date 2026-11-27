@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The WhatsApp bridge as a launchd agent. Copy to ~/Library/LaunchAgents/, drop ".example" from the
+  name, replace /Users/ana/Code/whatsapp-mcp with your clone, and link the session once from a
+  terminal first (the QR code cannot be shown by launchd). See the README, "Remote access over Tailscale".
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.example.whatsapp-bridge</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/ana/Code/whatsapp-mcp/deploy/run-with-env.sh</string>
+		<string>/Users/ana/Code/whatsapp-mcp/whatsapp-bridge/whatsapp-bridge</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<key>StandardOutPath</key>
+	<string>/Users/ana/Library/Logs/whatsapp-bridge.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/ana/Library/Logs/whatsapp-bridge.log</string>
+</dict>
+</plist>
