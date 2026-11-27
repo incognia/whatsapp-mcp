@@ -21,6 +21,7 @@ This is a maintained fork of [lharries/whatsapp-mcp](https://github.com/lharries
 - Message listeners that post matching live messages to a signed webhook
 - Prompt injection guardrails enforced by the bridge: session and hidden files are never sent, webhooks stay local unless allowed, third-party text is marked as untrusted, and read-only mode, a send rate limit and a recipient allowlist are available (see [Security](#security))
 - Safer defaults: API bound to loopback, media path restrictions, no message content in console logs, and the same `store/` whether the bridge is built or started with `go run`
+- Bearer-token authentication on every bridge endpoint, and optional remote access for another MCP client (such as an agent in a VM) over Streamable HTTP on your Tailscale network, with a restricted profile: text sends only to an allowlist, rate-limited (see [Remote access over Tailscale](#remote-access-over-tailscale))
 
 Every change is listed in [CHANGELOG.md](./CHANGELOG.md), and the behaviour of each capability is specified under [`openspec/specs/`](./openspec/specs/).
 
@@ -206,7 +207,16 @@ chmod 600 ~/Library/Application\ Support/whatsapp-mcp/env
 
 Start with `WHATSAPP_REMOTE_SEND_ALLOWED` empty. The file is read by `deploy/run-with-env.sh`, which refuses it unless it is mode `600`. Never commit it.
 
-**4. Run both as launchd agents.** Link the WhatsApp session once from a terminal first (launchd cannot show the QR code). Then copy the two examples from `deploy/launchd/`, drop `.example` from their names, replace the `/Users/ana/Code/whatsapp-mcp` paths and the `uv` path (`which uv`) with yours, and load them:
+**4. Start the bridge and the remote MCP server.** To try it, run each in its own terminal, from the repository folder; both read the env file through `deploy/run-with-env.sh`:
+
+```bash
+deploy/run-with-env.sh whatsapp-bridge/whatsapp-bridge
+deploy/run-with-env.sh /usr/bin/env WHATSAPP_MCP_TRANSPORT=http uv --directory whatsapp-mcp-server run main.py
+```
+
+The remote MCP server prints the address it serves on. Closing either terminal disconnects the remote client.
+
+To keep them running as launchd agents instead, link the WhatsApp session once from a terminal first (launchd cannot show the QR code). Then copy the two examples from `deploy/launchd/`, drop `.example` from their names, replace the `/Users/ana/Code/whatsapp-mcp` paths and the `uv` path (`which uv`) with yours, and load them:
 
 ```bash
 cp deploy/launchd/com.example.whatsapp-bridge.plist.example ~/Library/LaunchAgents/com.example.whatsapp-bridge.plist
@@ -219,7 +229,9 @@ Logs go to `~/Library/Logs/whatsapp-bridge.log` and `~/Library/Logs/whatsapp-mcp
 
 **5. Connect the remote client** to `http://<Tailscale address>:8765/mcp` with the header `Authorization: Bearer <WHATSAPP_REMOTE_TOKEN>`. Check that it can list chats and read a conversation; a send should be refused with `403` while the remote list is empty.
 
-**6. Allow sending**, only once reading works: add the recipients to `WHATSAPP_REMOTE_SEND_ALLOWED` (for example a shop's WhatsApp bot) and restart both units.
+**6. Allow sending**, only once reading works: add the recipients to `WHATSAPP_REMOTE_SEND_ALLOWED`, comma-separated, and restart the bridge. Use phone numbers for people or bots (`5215500000001`) and the full JID for groups (`120363000000000000@g.us`, or an older group's `5215500000001-1600000000@g.us`); `list_chats` shows each chat's JID. Only the bridge reads this list, so the remote MCP server keeps running. All listed recipients share the one `WHATSAPP_REMOTE_SEND_RATE` limit.
+
+**Remote client on the same Mac**: Tailscale is only needed when the client runs on another machine or in a VM with its own network. A client that runs as an ordinary app on this Mac can reach the MCP server on `WHATSAPP_MCP_BIND=127.0.0.1` with the same token and the same restricted profile.
 
 **Rotating the token**: put a new value in the env file and restart both units; the old token stops working at once.
 
@@ -311,15 +323,17 @@ These measures do not stop the model from reading your messages (that is the pur
 
 Two components:
 
-1. **Go bridge** (`whatsapp-bridge/`): connects to WhatsApp, handles linking by QR code, stores chats and messages in SQLite and serves a REST API on `127.0.0.1:8080` for sending, media download, history backfill and listeners. Every send and listener change goes through it, so it also enforces the guardrails the model cannot override (protected files, read-only mode, rate limit, recipient allowlist, webhook policy).
-2. **Python MCP server** (`whatsapp-mcp-server/`): exposes the MCP tools. It reads the SQLite databases directly (read-only for whatsmeow's store), wraps third-party message text in untrusted-content markers, and calls the bridge's REST API for anything that talks to WhatsApp.
+1. **Go bridge** (`whatsapp-bridge/`): connects to WhatsApp, handles linking by QR code, stores chats and messages in SQLite and serves a REST API on `127.0.0.1:8080` for sending, media download, history backfill and listeners. Every request is authenticated (`api_auth.go`), and every send and listener change goes through the bridge, so it also enforces the guardrails the model cannot override (protected files, read-only mode, rate limits, recipient allowlists, the remote profile, webhook policy).
+2. **Python MCP server** (`whatsapp-mcp-server/`): exposes the MCP tools, over stdio to a local client or, with `WHATSAPP_MCP_TRANSPORT=http`, over Streamable HTTP to a remote one (`remote_http.py`). It reads the SQLite databases directly (read-only for whatsmeow's store), wraps third-party message text in untrusted-content markers, and calls the bridge's REST API for anything that talks to WhatsApp.
 
-At start-up the bridge prints the `store/` folder in use (`Using store:`), the listener settings, whether message content logging is on, and the send guardrails (`read_only`, `rate_limit`, `allowlist`, never the recipients themselves).
+At start-up the bridge prints the `store/` folder in use (`Using store:`), the REST API line (`bind`, and whether `api_token` and `remote_token` are `present` or `absent`, never their values), the listener settings, whether message content logging is on, and the send guardrails (`read_only`, `rate_limit`, `allowlist`, `remote_allowlist`, `remote_rate_limit`, never the recipients themselves).
 
 ```text
-Claude ⇄ MCP server ──reads──▶ store/messages.db, store/whatsapp.db
-             │                         ▲
-             └──REST (localhost)──▶ Go bridge ⇄ WhatsApp
+Claude ⇄ MCP server (stdio) ──reads──▶ store/messages.db, store/whatsapp.db
+               │                                 ▲
+               └───REST + token (127.0.0.1)──▶ Go bridge ⇄ WhatsApp
+                                                 ▲
+Remote client ──HTTP + remote token (tailnet)──▶ MCP server (http) ──REST + remote token──┘
 ```
 
 ### Data storage

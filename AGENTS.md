@@ -15,7 +15,9 @@ Where the main pieces live:
 
 | Concern | Bridge (`whatsapp-bridge/`) | MCP server (`whatsapp-mcp-server/`) |
 |---|---|---|
-| Send guardrails (read-only, allowlist, rate limit) and `/api/send` | `send_guardrails.go` (`newSendHandler`, `sendGuard`) | read-only tool registration: `writing_tool()` in `main.py` |
+| REST API authentication (full-access and remote tokens, start-up refusals) | `api_auth.go` (`loadAPIAuthConfig`, `requireAuth`, `requestProfile`); every route is built in `newRESTHandler` in `main.go` | bearer token on every bridge call: `bridge_headers()` in `whatsapp.py` |
+| Send guardrails (read-only, allowlists, rate limits, remote profile) and `/api/send` | `send_guardrails.go` (`newSendHandler`, `sendGuard`) | tool registration: `read_tool()`, `writing_tool(remote_safe=…)`, `local_tool()` in `main.py` |
+| Remote MCP access (Streamable HTTP) | | `remote_http.py` (`load_transport_config`, `RemoteAccessMiddleware`, `build_http_app`) |
 | Protected files | `validateMediaPath` / `checkMediaPath` in `main.go` | |
 | Webhook URL policy and SSRF checks | `webhook_policy.go`, enforced again in `webhook_delivery.go` | |
 | Untrusted-content markers | | `wrap_message_text`, `UNTRUSTED_NOTICE`, server `INSTRUCTIONS` |
@@ -23,6 +25,7 @@ Where the main pieces live:
 | Console logging | `log_format.go` | |
 | Listeners and deliveries | `listeners.go`, `listeners_api.go`, `webhook_delivery.go`, `webhook_config.go` | listener tools in `main.py` |
 | History backfill | `history_backfill.go` | `request_chat_history` |
+| launchd units and the env file | `deploy/` (`run-with-env.sh`, `env.example`, `launchd/*.plist.example`) | |
 
 ## Commands
 
@@ -60,6 +63,9 @@ Run the relevant suites before saying a change is done, and report failures with
 - Code that needs a live client takes its lookups as injected dependencies (for example `historyDeps`), so it can be tested without WhatsApp. Follow that pattern.
 - New bridge features go in their own file (`listeners.go`, `log_format.go`, `history_backfill.go`) rather than growing `main.go`.
 - **Any new way to send or to post data out** must go through the bridge's guardrails (`sendGuard`, the webhook URL policy), and any new MCP tool that sends or changes listeners must be registered with `@writing_tool()` so read-only mode hides it.
+- **Every bridge route goes through `requireAuth`**: register new routes on the mux in `newRESTHandler`, never on `http.DefaultServeMux`, and read the caller's profile with `requestProfile(r)` when a route must refuse the remote one. `TestEveryRouteNeedsToken` lists the routes; add new ones to it.
+- **Every new MCP tool picks its registration**: `read_tool()` for reads that are safe over a network, `writing_tool()` for sends and listener changes (hidden in read-only mode; add `remote_safe=True` only for text sends the bridge's remote rules cover), `local_tool()` for anything that takes or returns local paths. All three register with `structured_output=False`, because the tools' return annotations are loose and `mcp` ≥ 1.8 would otherwise reject valid results.
+- **Never commit the env file or a token**: real settings live in `~/Library/Application Support/whatsapp-mcp/env` (mode `600`); `deploy/env.example` holds fictitious values only.
 - **Any new MCP tool that returns message text** must pass it through `wrap_message_text(message_id, text)` (and start text results with `UNTRUSTED_NOTICE`); in tests, compare the inner text with `text_of()` from `tests/conftest.py`.
 - `go build ./...` without `-o` writes a `whatsapp-client` binary (the module name) into `whatsapp-bridge/`; use `go vet ./...` to check compilation, or `go build -o whatsapp-bridge .`, and never commit that binary.
 - **Live checks** need the user's running bridge stopped first (two processes on one session conflict), or go through the user's own running bridge on `127.0.0.1:8080`. Send test messages only to the user's own chat, with their go-ahead, and probe guardrails with requests that are refused before WhatsApp (for example a `media_path` under a hidden folder in a temporary directory).
