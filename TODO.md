@@ -19,6 +19,7 @@ Work worth doing in this fork, triaged from the 93 open issues of [lharries/what
 - [ ] **Group members** ([#66](https://github.com/lharries/whatsapp-mcp/issues/66)): a read-only `get_group_info` tool (name, topic, participants with names, admins) via `GetGroupInfo`.
 - [ ] **Voice note transcription** ([#84](https://github.com/lharries/whatsapp-mcp/issues/84), [#289](https://github.com/lharries/whatsapp-mcp/issues/289), duplicate #290): opt-in, local (for example whisper.cpp), never sending audio to a third party by default; store the transcript alongside the message.
 - [ ] **Delete a message for everyone, leave a group** ([#90](https://github.com/lharries/whatsapp-mcp/issues/90), [#73](https://github.com/lharries/whatsapp-mcp/issues/73)): destructive and outward-facing, so only behind `@writing_tool()`, the bridge guardrails and read-only mode; lower priority.
+- [ ] **Per-chat read allowlist for remote clients**: a remote client (`WHATSAPP_REMOTE_TOKEN`) can read every chat today; the remote profile only limits where it writes. Add an optional read allowlist for the HTTP transport, enforced in the MCP server's read queries, through its own OpenSpec change.
 - [ ] **Configurable result limit for `search_contacts`** ([#37](https://github.com/lharries/whatsapp-mcp/issues/37)), currently a fixed constant.
 - [ ] **Media metadata** ([#47](https://github.com/lharries/whatsapp-mcp/issues/47)): captions are already stored; consider size, duration and dimensions in `list_messages`.
 
