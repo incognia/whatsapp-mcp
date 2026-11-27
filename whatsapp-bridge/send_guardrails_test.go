@@ -67,9 +67,46 @@ func TestSendGuardConfigStringHidesRecipients(t *testing.T) {
 	if !strings.Contains(s, "1 recipients") || strings.Contains(s, "5215500000001") || !strings.Contains(s, "10/min unlimited/h") {
 		t.Errorf("String() = %q", s)
 	}
-	if s := (sendGuardConfig{}).String(); s != "read_only=false rate_limit=off allowlist=off" {
+	if s := (sendGuardConfig{}).String(); s != "read_only=false rate_limit=off allowlist=off remote_allowlist=closed remote_rate_limit=off" {
 		t.Errorf("default String() = %q", s)
 	}
+	remote := sendGuardConfig{remoteAllowed: map[string]bool{"5215500000001@s.whatsapp.net": true}, remotePerMinute: 10, remotePerHour: 60}
+	if s := remote.String(); !strings.Contains(s, "remote_allowlist=1 recipients") || !strings.Contains(s, "remote_rate_limit=10/min 60/h") || strings.Contains(s, "5215500000001") {
+		t.Errorf("remote String() = %q", s)
+	}
+}
+
+func TestLoadRemoteSendSettings(t *testing.T) {
+	t.Run("defaults: closed, 10/60", func(t *testing.T) {
+		t.Setenv("WHATSAPP_REMOTE_SEND_ALLOWED", "")
+		t.Setenv("WHATSAPP_REMOTE_SEND_RATE", "")
+		cfg, err := loadSendGuardConfig()
+		if err != nil || len(cfg.remoteAllowed) != 0 || cfg.remotePerMinute != 10 || cfg.remotePerHour != 60 {
+			t.Errorf("cfg=%+v err=%v", cfg, err)
+		}
+	})
+	t.Run("custom", func(t *testing.T) {
+		t.Setenv("WHATSAPP_REMOTE_SEND_ALLOWED", "5215500000001")
+		t.Setenv("WHATSAPP_REMOTE_SEND_RATE", "2/5")
+		cfg, err := loadSendGuardConfig()
+		if err != nil || !cfg.remoteAllowed["5215500000001@s.whatsapp.net"] || cfg.remotePerMinute != 2 || cfg.remotePerHour != 5 {
+			t.Errorf("cfg=%+v err=%v", cfg, err)
+		}
+	})
+	t.Run("invalid list names the variable", func(t *testing.T) {
+		t.Setenv("WHATSAPP_REMOTE_SEND_ALLOWED", "ana")
+		t.Setenv("WHATSAPP_REMOTE_SEND_RATE", "")
+		if _, err := loadSendGuardConfig(); err == nil || !strings.Contains(err.Error(), "WHATSAPP_REMOTE_SEND_ALLOWED") {
+			t.Errorf("err=%v", err)
+		}
+	})
+	t.Run("invalid rate names the variable", func(t *testing.T) {
+		t.Setenv("WHATSAPP_REMOTE_SEND_ALLOWED", "")
+		t.Setenv("WHATSAPP_REMOTE_SEND_RATE", "ten")
+		if _, err := loadSendGuardConfig(); err == nil || !strings.Contains(err.Error(), "WHATSAPP_REMOTE_SEND_RATE") {
+			t.Errorf("err=%v", err)
+		}
+	})
 }
 
 // 2.1 – 2.4 the /api/send handler
@@ -85,6 +122,16 @@ func postSend(t *testing.T, h http.HandlerFunc, body string) (int, SendMessageRe
 	t.Helper()
 	rr := httptest.NewRecorder()
 	h(rr, httptest.NewRequest(http.MethodPost, "/api/send", strings.NewReader(body)))
+	var resp SendMessageResponse
+	json.Unmarshal(rr.Body.Bytes(), &resp)
+	return rr.Code, resp, rr.Header()
+}
+
+// postSendAs makes the same request as postSend with the given authentication profile
+func postSendAs(t *testing.T, h http.HandlerFunc, profile authProfile, body string) (int, SendMessageResponse, http.Header) {
+	t.Helper()
+	rr := httptest.NewRecorder()
+	h(rr, withProfile(httptest.NewRequest(http.MethodPost, "/api/send", strings.NewReader(body)), profile))
 	var resp SendMessageResponse
 	json.Unmarshal(rr.Body.Bytes(), &resp)
 	return rr.Code, resp, rr.Header()
@@ -265,4 +312,107 @@ func TestCheckMediaPath(t *testing.T) {
 			t.Errorf("%s: err = %v, want it to mention %q", tc.name, err, tc.wantErr)
 		}
 	}
+}
+
+// Remote send rules (WHATSAPP_REMOTE_TOKEN)
+
+func TestRemoteSendRules(t *testing.T) {
+	shop := `{"recipient":"5215500000001","message":"hola"}`
+	other := `{"recipient":"5215500000009","message":"hola"}`
+	remoteList, _ := parseRecipientList("WHATSAPP_REMOTE_SEND_ALLOWED", "5215500000001")
+
+	t.Run("remote sending off by default", func(t *testing.T) {
+		rec := &sendCallRecorder{}
+		h := newSendHandler(testGuard(sendGuardConfig{remotePerMinute: 10, remotePerHour: 60}, time.Now), rec.send)
+		code, resp, _ := postSendAs(t, h, profileRemote, shop)
+		if code != http.StatusForbidden || !strings.Contains(resp.Message, "WHATSAPP_REMOTE_SEND_ALLOWED") || len(rec.calls) != 0 {
+			t.Errorf("code=%d resp=%+v calls=%d", code, resp, len(rec.calls))
+		}
+	})
+
+	t.Run("allowed shop bot", func(t *testing.T) {
+		rec := &sendCallRecorder{}
+		h := newSendHandler(testGuard(sendGuardConfig{remoteAllowed: remoteList, remotePerMinute: 10, remotePerHour: 60}, time.Now), rec.send)
+		if code, resp, _ := postSendAs(t, h, profileRemote, shop); code != http.StatusOK || len(rec.calls) != 1 {
+			t.Errorf("code=%d resp=%+v", code, resp)
+		}
+		if code, _, _ := postSendAs(t, h, profileRemote, other); code != http.StatusForbidden {
+			t.Errorf("recipient not on the remote list: %d", code)
+		}
+	})
+
+	t.Run("both lists must allow", func(t *testing.T) {
+		global, _ := parseSendAllowed("5215500000002")
+		rec := &sendCallRecorder{}
+		h := newSendHandler(testGuard(sendGuardConfig{allowed: global, remoteAllowed: remoteList}, time.Now), rec.send)
+		code, resp, _ := postSendAs(t, h, profileRemote, shop)
+		if code != http.StatusForbidden || !strings.Contains(resp.Message, "WHATSAPP_SEND_ALLOWED") || len(rec.calls) != 0 {
+			t.Errorf("code=%d resp=%+v", code, resp)
+		}
+	})
+
+	t.Run("read-only wins", func(t *testing.T) {
+		h := newSendHandler(testGuard(sendGuardConfig{readOnly: true, remoteAllowed: remoteList}, time.Now), (&sendCallRecorder{}).send)
+		if code, resp, _ := postSendAs(t, h, profileRemote, shop); code != http.StatusForbidden || !strings.Contains(resp.Message, "WHATSAPP_READ_ONLY") {
+			t.Errorf("code=%d resp=%+v", code, resp)
+		}
+	})
+
+	t.Run("local sends unaffected", func(t *testing.T) {
+		rec := &sendCallRecorder{}
+		h := newSendHandler(testGuard(sendGuardConfig{remotePerMinute: 10, remotePerHour: 60}, time.Now), rec.send)
+		for _, p := range []authProfile{profileNone, profileFull} {
+			if code, _, _ := postSendAs(t, h, p, other); code != http.StatusOK {
+				t.Errorf("profile %v: %d", p, code)
+			}
+		}
+		if len(rec.calls) != 2 {
+			t.Errorf("send called %d times, want 2", len(rec.calls))
+		}
+	})
+
+	t.Run("remote file send refused without reading it", func(t *testing.T) {
+		rec := &sendCallRecorder{}
+		g := testGuard(sendGuardConfig{remoteAllowed: remoteList}, time.Now)
+		read := false
+		g.checkMed = func(string) error { read = true; return nil }
+		h := newSendHandler(g, rec.send)
+		code, resp, _ := postSendAs(t, h, profileRemote, `{"recipient":"5215500000001","media_path":"/tmp/agenda.pdf"}`)
+		if code != http.StatusForbidden || !strings.Contains(resp.Message, "WHATSAPP_REMOTE_TOKEN") || read || len(rec.calls) != 0 {
+			t.Errorf("code=%d resp=%+v read=%v", code, resp, read)
+		}
+	})
+
+	t.Run("default remote limit 10/60", func(t *testing.T) {
+		clock := &fakeClock{t: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}
+		rec := &sendCallRecorder{}
+		h := newSendHandler(testGuard(sendGuardConfig{remoteAllowed: remoteList, remotePerMinute: 10, remotePerHour: 60}, clock.now), rec.send)
+		for i := 0; i < 10; i++ {
+			if code, _, _ := postSendAs(t, h, profileRemote, shop); code != http.StatusOK {
+				t.Fatalf("send %d: %d", i+1, code)
+			}
+			clock.advance(time.Second)
+		}
+		code, resp, header := postSendAs(t, h, profileRemote, shop)
+		if code != http.StatusTooManyRequests || header.Get("Retry-After") == "" || !strings.Contains(resp.Message, "WHATSAPP_REMOTE_SEND_RATE") {
+			t.Errorf("11th: code=%d retry-after=%q resp=%+v", code, header.Get("Retry-After"), resp)
+		}
+		// the remote window does not limit local sends
+		if code, _, _ := postSendAs(t, h, profileNone, shop); code != http.StatusOK {
+			t.Errorf("local send while the remote window is full: %d", code)
+		}
+	})
+
+	t.Run("a send refused by one window is counted by neither", func(t *testing.T) {
+		clock := &fakeClock{t: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}
+		g := testGuard(sendGuardConfig{perMinute: 1, remoteAllowed: remoteList, remotePerMinute: 5}, clock.now)
+		h := newSendHandler(g, (&sendCallRecorder{}).send)
+		postSendAs(t, h, profileNone, shop) // fills the global window
+		if code, _, _ := postSendAs(t, h, profileRemote, shop); code != http.StatusTooManyRequests {
+			t.Fatalf("remote send with the global window full: %d", code)
+		}
+		if n := len(g.remoteLimiter.sent); n != 0 {
+			t.Errorf("the refused send was counted by the remote window (%d)", n)
+		}
+	})
 }

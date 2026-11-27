@@ -3,6 +3,8 @@ package main
 // Send guardrails: limits on what can leave the account that a prompt-injected model cannot
 // negotiate, because every send goes through the bridge. Read-only mode, the rate limit and the
 // recipient allowlist are opt-in; protected files (validateMediaPath) are always enforced.
+// Sends made with the remote token (api_auth.go) also pass the remote rules, which are closed by
+// default: their own allowlist (empty means no remote send), their own rate limit and no files.
 
 import (
 	"encoding/json"
@@ -24,7 +26,15 @@ type sendGuardConfig struct {
 	perMinute int // 0 = unlimited
 	perHour   int // 0 = unlimited
 	allowed   map[string]bool
+
+	// Remote sends (WHATSAPP_REMOTE_TOKEN): nil or empty remoteAllowed refuses every remote send
+	remoteAllowed   map[string]bool
+	remotePerMinute int
+	remotePerHour   int
 }
+
+// defaultRemoteSendRate applies when WHATSAPP_REMOTE_SEND_RATE is not set
+const defaultRemoteSendRate = "10/60"
 
 // parseFlag accepts only "true" or "1" (any case)
 func parseFlag(raw string) bool {
@@ -32,20 +42,25 @@ func parseFlag(raw string) bool {
 	return v == "true" || v == "1"
 }
 
-// parseSendRate reads "<per minute>/<per hour>"; empty means no limit
+// parseSendRate reads WHATSAPP_SEND_RATE as "<per minute>/<per hour>"; empty means no limit
 func parseSendRate(raw string) (perMinute, perHour int, err error) {
+	return parseRateSetting("WHATSAPP_SEND_RATE", raw)
+}
+
+// parseRateSetting reads "<per minute>/<per hour>" for the setting called name; empty means no limit
+func parseRateSetting(name, raw string) (perMinute, perHour int, err error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return 0, 0, nil
 	}
 	minute, hour, ok := strings.Cut(raw, "/")
 	if !ok {
-		return 0, 0, fmt.Errorf("WHATSAPP_SEND_RATE must be <per minute>/<per hour>, for example 10/60")
+		return 0, 0, fmt.Errorf("%s must be <per minute>/<per hour>, for example 10/60", name)
 	}
 	perMinute, err1 := strconv.Atoi(strings.TrimSpace(minute))
 	perHour, err2 := strconv.Atoi(strings.TrimSpace(hour))
 	if err1 != nil || err2 != nil || perMinute < 0 || perHour < 0 {
-		return 0, 0, fmt.Errorf("WHATSAPP_SEND_RATE must be two non-negative numbers, for example 10/60")
+		return 0, 0, fmt.Errorf("%s must be two non-negative numbers, for example 10/60", name)
 	}
 	return perMinute, perHour, nil
 }
@@ -76,8 +91,13 @@ func normaliseRecipient(raw string, resolve func(types.JID) types.JID) (string, 
 	return digits + "@" + types.DefaultUserServer, nil
 }
 
-// parseSendAllowed reads the comma-separated recipient allowlist; nil means anyone
+// parseSendAllowed reads WHATSAPP_SEND_ALLOWED; nil means anyone
 func parseSendAllowed(raw string) (map[string]bool, error) {
+	return parseRecipientList("WHATSAPP_SEND_ALLOWED", raw)
+}
+
+// parseRecipientList reads a comma-separated list of phone numbers or JIDs; nil means empty
+func parseRecipientList(name, raw string) (map[string]bool, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
 	}
@@ -88,7 +108,7 @@ func parseSendAllowed(raw string) (map[string]bool, error) {
 		}
 		jid, err := normaliseRecipient(entry, nil)
 		if err != nil {
-			return nil, fmt.Errorf("WHATSAPP_SEND_ALLOWED: %v", err)
+			return nil, fmt.Errorf("%s: %v", name, err)
 		}
 		allowed[jid] = true
 	}
@@ -105,20 +125,38 @@ func loadSendGuardConfig() (sendGuardConfig, error) {
 	if cfg.allowed, err = parseSendAllowed(os.Getenv("WHATSAPP_SEND_ALLOWED")); err != nil {
 		return cfg, err
 	}
+	if cfg.remoteAllowed, err = parseRecipientList("WHATSAPP_REMOTE_SEND_ALLOWED", os.Getenv("WHATSAPP_REMOTE_SEND_ALLOWED")); err != nil {
+		return cfg, err
+	}
+	remoteRate := os.Getenv("WHATSAPP_REMOTE_SEND_RATE")
+	if strings.TrimSpace(remoteRate) == "" {
+		remoteRate = defaultRemoteSendRate
+	}
+	if cfg.remotePerMinute, cfg.remotePerHour, err = parseRateSetting("WHATSAPP_REMOTE_SEND_RATE", remoteRate); err != nil {
+		return cfg, err
+	}
 	return cfg, nil
 }
 
 // String describes the settings for the start-up line, never listing allowed recipients
 func (c sendGuardConfig) String() string {
-	rate := "off"
-	if c.perMinute > 0 || c.perHour > 0 {
-		rate = fmt.Sprintf("%s/min %s/h", limitText(c.perMinute), limitText(c.perHour))
-	}
 	allow := "off"
 	if c.allowed != nil {
 		allow = fmt.Sprintf("%d recipients", len(c.allowed))
 	}
-	return fmt.Sprintf("read_only=%v rate_limit=%s allowlist=%s", c.readOnly, rate, allow)
+	remoteAllow := "closed"
+	if len(c.remoteAllowed) > 0 {
+		remoteAllow = fmt.Sprintf("%d recipients", len(c.remoteAllowed))
+	}
+	return fmt.Sprintf("read_only=%v rate_limit=%s allowlist=%s remote_allowlist=%s remote_rate_limit=%s",
+		c.readOnly, rateText(c.perMinute, c.perHour), allow, remoteAllow, rateText(c.remotePerMinute, c.remotePerHour))
+}
+
+func rateText(perMinute, perHour int) string {
+	if perMinute == 0 && perHour == 0 {
+		return "off"
+	}
+	return fmt.Sprintf("%s/min %s/h", limitText(perMinute), limitText(perHour))
 }
 
 func limitText(n int) string {
@@ -143,11 +181,50 @@ func newSendLimiter(perMinute, perHour int, now func() time.Time) *sendLimiter {
 
 // allow records a send if both windows have room; otherwise it reports how long to wait
 func (l *sendLimiter) allow() (bool, time.Duration) {
-	if l.perMinute == 0 && l.perHour == 0 {
-		return true, 0
-	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if wait := l.waitLocked(); wait > 0 {
+		return false, wait
+	}
+	l.recordLocked()
+	return true, 0
+}
+
+// allowAll records a send in every limiter only if each has room, so a send refused by one limiter
+// is counted by none. It returns the longest wait and the limiter that refused.
+func allowAll(limiters ...*sendLimiter) (bool, time.Duration, *sendLimiter) {
+	for _, l := range limiters {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+	}
+	var wait time.Duration
+	var refusedBy *sendLimiter
+	for _, l := range limiters {
+		if w := l.waitLocked(); w > wait {
+			wait, refusedBy = w, l
+		}
+	}
+	if wait > 0 {
+		return false, wait, refusedBy
+	}
+	for _, l := range limiters {
+		l.recordLocked()
+	}
+	return true, 0, nil
+}
+
+func (l *sendLimiter) recordLocked() {
+	if l.perMinute == 0 && l.perHour == 0 {
+		return
+	}
+	l.sent = append(l.sent, l.now())
+}
+
+// waitLocked drops sends older than an hour and reports how long until there is room (0 = now)
+func (l *sendLimiter) waitLocked() time.Duration {
+	if l.perMinute == 0 && l.perHour == 0 {
+		return 0
+	}
 	now := l.now()
 	keep := l.sent[:0]
 	for _, t := range l.sent {
@@ -174,37 +251,54 @@ func (l *sendLimiter) allow() (bool, time.Duration) {
 			}
 		}
 	}
-	if wait > 0 {
-		return false, wait
-	}
-	l.sent = append(l.sent, now)
-	return true, 0
+	return wait
 }
 
-// sendGuard applies the guardrails to one send request, in order: read-only, allowlist,
-// protected files, rate limit. It returns the HTTP status and reason of a refusal, or 0.
+// sendGuard applies the guardrails to one send request, in order: read-only, allowlist, the remote
+// rules (remote token only), protected files, rate limits. It returns the HTTP status and reason of
+// a refusal, or 0.
 type sendGuard struct {
-	cfg      sendGuardConfig
-	limiter  *sendLimiter
-	resolve  func(types.JID) types.JID
-	checkMed func(string) error
+	cfg           sendGuardConfig
+	limiter       *sendLimiter
+	remoteLimiter *sendLimiter
+	resolve       func(types.JID) types.JID
+	checkMed      func(string) error
 }
 
 func newSendGuard(cfg sendGuardConfig, resolve func(types.JID) types.JID, now func() time.Time) *sendGuard {
-	return &sendGuard{cfg: cfg, limiter: newSendLimiter(cfg.perMinute, cfg.perHour, now), resolve: resolve, checkMed: validateMediaPath}
+	return &sendGuard{
+		cfg:           cfg,
+		limiter:       newSendLimiter(cfg.perMinute, cfg.perHour, now),
+		remoteLimiter: newSendLimiter(cfg.remotePerMinute, cfg.remotePerHour, now),
+		resolve:       resolve,
+		checkMed:      validateMediaPath,
+	}
 }
 
-func (g *sendGuard) check(req SendMessageRequest) (status int, reason string, retryAfter int) {
+func (g *sendGuard) check(req SendMessageRequest, profile authProfile) (status int, reason string, retryAfter int) {
 	if g.cfg.readOnly {
 		return 403, "sending is disabled (WHATSAPP_READ_ONLY)", 0
 	}
-	if g.cfg.allowed != nil {
-		jid, err := normaliseRecipient(req.Recipient, g.resolve)
-		if err != nil {
+	remote := profile == profileRemote
+	var jid string
+	if g.cfg.allowed != nil || remote {
+		var err error
+		if jid, err = normaliseRecipient(req.Recipient, g.resolve); err != nil {
 			return 400, fmt.Sprintf("invalid recipient: %v", err), 0
 		}
-		if !g.cfg.allowed[jid] {
-			return 403, "recipient is not in WHATSAPP_SEND_ALLOWED", 0
+	}
+	if g.cfg.allowed != nil && !g.cfg.allowed[jid] {
+		return 403, "recipient is not in WHATSAPP_SEND_ALLOWED", 0
+	}
+	if remote {
+		if req.MediaPath != "" {
+			return 403, "files cannot be sent with WHATSAPP_REMOTE_TOKEN", 0
+		}
+		if len(g.cfg.remoteAllowed) == 0 {
+			return 403, "remote sending is off: WHATSAPP_REMOTE_SEND_ALLOWED is empty", 0
+		}
+		if !g.cfg.remoteAllowed[jid] {
+			return 403, "recipient is not in WHATSAPP_REMOTE_SEND_ALLOWED", 0
 		}
 	}
 	if req.MediaPath != "" {
@@ -212,8 +306,16 @@ func (g *sendGuard) check(req SendMessageRequest) (status int, reason string, re
 			return 400, fmt.Sprintf("Refusing media_path: %v", err), 0
 		}
 	}
-	if ok, wait := g.limiter.allow(); !ok {
-		return 429, "send rate limit reached (WHATSAPP_SEND_RATE)", max(1, retryAfterSeconds(wait))
+	limiters := []*sendLimiter{g.limiter}
+	if remote {
+		limiters = append(limiters, g.remoteLimiter)
+	}
+	if ok, wait, refusedBy := allowAll(limiters...); !ok {
+		setting := "WHATSAPP_SEND_RATE"
+		if refusedBy == g.remoteLimiter {
+			setting = "WHATSAPP_REMOTE_SEND_RATE"
+		}
+		return 429, fmt.Sprintf("send rate limit reached (%s)", setting), max(1, retryAfterSeconds(wait))
 	}
 	return 0, "", 0
 }
@@ -243,7 +345,7 @@ func newSendHandler(guard *sendGuard, send func(SendMessageRequest) (bool, strin
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		if status, reason, retryAfter := guard.check(req); status != 0 {
+		if status, reason, retryAfter := guard.check(req, requestProfile(r)); status != 0 {
 			fmt.Printf("Send refused to %s: %s\n", req.Recipient, sendResultForLog(reason, logContent))
 			if retryAfter > 0 {
 				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
