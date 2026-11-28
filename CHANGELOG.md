@@ -5,6 +5,7 @@
 <!-- markdownlint-disable MD013 MD024 MD022 MD032 -->
 ## [2026-11-27] - Authenticated API and remote access over Tailscale
 
+- docs: archive the completed `muse-remote-access` OpenSpec change as `openspec/changes/archive/2026-11-27-muse-remote-access/`, its delta specs already synced into the main specs, leaving no active changes
 - docs: document `WHATSAPP_MCP_ALLOWED_HOSTS` in the README (Configuration table and the step that connects the remote client) and in `deploy/env.example`, and add to the operating contract for remote clients the one exception to approving each send: a chat the user has explicitly delegated in writing, with rules for what the client may say, which covers only that chat and makes the client stop and ask whenever a person answers or something falls outside the rules
 - feat: add `WHATSAPP_MCP_ALLOWED_HOSTS`, a comma-separated list of exact host names, such as the Mac's Tailscale MagicDNS name, that the remote MCP server accepts in the `Host` header besides its bind address and also passes to the SDK's own rebinding check; an entry that is not a host name, including a wildcard, stops the server at start-up, and requests with any other `Host` still get `403`
 - docs: add the follow-up for host names to the `muse-remote-access` change (design decision 8, the delta spec scenarios for a listed name and a wildcard entry, and tasks section 7)
