@@ -82,6 +82,10 @@ The plan is to upgrade `mcp` to a 1.x release that provides `FastMCP.streamable_
 
 The user reads it with `tailscale ip -4` and puts it in `WHATSAPP_MCP_BIND`. Detecting it automatically was rejected: an explicit value cannot silently become a wildcard when Tailscale is down. If the address is missing, the bind fails and launchd retries it.
 
+### 8. Host names accepted besides the bind address
+
+The remote client may reach the Mac by its Tailscale MagicDNS name instead of its IP, and the Host check refused that. `WHATSAPP_MCP_ALLOWED_HOSTS` lists exact host names to accept as well; wildcards are refused, so a DNS-rebinding page still cannot pick a name that passes. The same list feeds the SDK's own allowed-hosts check. Rejected: accepting any `*.ts.net` name, which would accept other tailnets' names too.
+
 ## Risks / Trade-offs
 
 - **[Remote token leaked]** → It can send only to the allowlisted recipients, at 10 per minute and 60 per hour, with no files and no listener changes. To revoke it, rotate the value in the env file and restart both units. It is reachable only from the tailnet.

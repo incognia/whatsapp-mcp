@@ -72,6 +72,11 @@
   - Verify by recording each result in the change's notes.
 - [x] 6.3 Add the CHANGELOG bullets in the current Mexico City date block (`feat:`, `docs:`, and one **BREAKING** bullet for the non-loopback refusal), and mark `TODO.md` section 5 as done. Verify that the CHANGELOG diff only inserts lines.
 
+## 7. Host names for the remote client (follow-up)
+
+- [x] 7.1 Add `WHATSAPP_MCP_ALLOWED_HOSTS` to the transport settings and accept those exact names in the `Host` check and in the SDK's allowed hosts, refusing invalid or wildcard entries at start-up. Verify with pytest: a listed name is served, a foreign one is refused, a wildcard entry stops the server.
+- [x] 7.2 Document the variable (README Configuration and remote setup, `deploy/env.example`), and the user's explicit per-chat delegation in the operating contract. Verify the README table lists the variable.
+
 ## Workflow follow-up
 
 - Archive the change with `/opsx:archive` once the user has reviewed it, so its specs move into `openspec/specs/`.

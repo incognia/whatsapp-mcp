@@ -40,7 +40,7 @@ In HTTP mode, `WHATSAPP_REMOTE_TOKEN` SHALL be required at start-up. Every HTTP 
 - **THEN** the server answers `401` and starts no session
 
 ### Requirement: Browser and rebinding protection
-In HTTP mode, the server SHALL answer `403` to any request carrying an `Origin` header, and to any request whose `Host` header is not the bind address (with or without its port).
+In HTTP mode, the server SHALL answer `403` to any request carrying an `Origin` header, and to any request whose `Host` header, with or without its port, is neither the bind address nor a name listed in `WHATSAPP_MCP_ALLOWED_HOSTS` (comma-separated exact host names, such as the Mac's Tailscale MagicDNS name). An entry that is not a valid host name, including a wildcard, SHALL stop the server at start-up.
 
 #### Scenario: Request from a web page
 - **WHEN** a request with the right token carries `Origin: https://evil.example`
@@ -49,6 +49,14 @@ In HTTP mode, the server SHALL answer `403` to any request carrying an `Origin` 
 #### Scenario: Foreign Host
 - **WHEN** a request with the right token carries `Host: wa.attacker.example:8765`
 - **THEN** the server answers `403`
+
+#### Scenario: Listed MagicDNS name
+- **WHEN** the server runs with `WHATSAPP_MCP_ALLOWED_HOSTS=mac.tailnet-0000.ts.net` and a request with the right token carries `Host: mac.tailnet-0000.ts.net:8765`
+- **THEN** the request is served, and requests to the bind address keep working
+
+#### Scenario: Wildcard entry refused
+- **WHEN** the server starts in HTTP mode with `WHATSAPP_MCP_ALLOWED_HOSTS=*.ts.net`
+- **THEN** it exits with an error naming `WHATSAPP_MCP_ALLOWED_HOSTS`
 
 ### Requirement: Remote tool set
 In HTTP mode, the server SHALL offer the read tools, `request_chat_history` and a text-only `send_message`, and SHALL NOT offer `send_file`, `send_audio_message`, `download_media` or any listener tool. With `WHATSAPP_READ_ONLY` set it SHALL also drop `send_message`. Read tools SHALL keep the untrusted-content markers and server instructions.
