@@ -170,26 +170,29 @@ An unknown `id` SHALL answer `404`; a wrong method SHALL answer `405`; a malform
 - **THEN** the bridge answers `404`
 
 ### Requirement: Protection of the management endpoints
-Because the REST API has no general authentication, the listener endpoints SHALL refuse requests that a web browser could forge or that come from outside the machine without credentials:
+Besides the general authentication of the `bridge-api-auth` capability, the listener endpoints SHALL refuse requests that a web browser could forge or that a restricted caller must not make:
 - Requests carrying an `Origin` header SHALL be refused with `403`.
 - Requests with a body SHALL be refused with `415` unless `Content-Type` is `application/json`.
 - Requests whose `Host` header is not a loopback name or address, or the configured bind address, SHALL be refused with `403`.
-- When `WEBHOOK_ADMIN_TOKEN` is set, every listener request SHALL present `Authorization: Bearer <token>`, compared in constant time, or be refused with `401`.
-- When the API is bound to a non-loopback address (`BIND_ADDR`) and `WEBHOOK_ADMIN_TOKEN` is not set, the listener endpoints SHALL be refused with `403` and the bridge SHALL log a warning at start-up explaining why.
+- Requests authenticated with the remote token SHALL be refused with `403`.
 
-The existing `/api/send` and `/api/download` endpoints are outside this requirement.
+Bearer-token checking, including `WEBHOOK_ADMIN_TOKEN` as an alias of `WHATSAPP_API_TOKEN` and the start-up refusal of a non-loopback bind without a token, is defined by `bridge-api-auth` and applies to every endpoint.
 
 #### Scenario: Cross-site request refused
 - **WHEN** a web page in the user's browser posts a listener to `http://127.0.0.1:8080/api/listeners` with `Content-Type: text/plain`
 - **THEN** the bridge refuses it and stores nothing
 
 #### Scenario: Token required on a LAN binding
-- **WHEN** the bridge runs with `BIND_ADDR=0.0.0.0` and no `WEBHOOK_ADMIN_TOKEN`
-- **THEN** every listener endpoint answers `403` and no listener can be created
+- **WHEN** the bridge is started with `BIND_ADDR=0.0.0.0` and no `WHATSAPP_API_TOKEN` or `WEBHOOK_ADMIN_TOKEN`
+- **THEN** the bridge refuses to start, so no listener can be created
 
 #### Scenario: Valid token accepted
 - **WHEN** `WEBHOOK_ADMIN_TOKEN` is set and a local client presents it as a bearer token
 - **THEN** the request is processed normally
+
+#### Scenario: Remote token refused
+- **WHEN** `WHATSAPP_REMOTE_TOKEN` is set and a client creates a listener with it
+- **THEN** the bridge answers `403` and stores nothing
 
 ### Requirement: Secrets are write-only
 A listener's `secret` SHALL never be returned by any endpoint or MCP tool, nor written to logs. Responses SHALL instead carry `has_secret: true|false`. Sending `"secret": ""` in an update SHALL remove it; omitting the field SHALL keep it. `webhook_url` SHALL be returned with its query-string values masked, and logs SHALL show only its scheme and host.
@@ -203,7 +206,7 @@ A listener's `secret` SHALL never be returned by any endpoint or MCP tool, nor w
 - **THEN** the URL is shown as `https://ntfy.example.org/alerts?auth=***`
 
 ### Requirement: Listener management through MCP tools
-The MCP server SHALL offer the tools `create_listener`, `list_listeners`, `delete_listener`, `set_listener_enabled` and `test_listener`, which call the bridge's listener endpoints and return their result, including validation errors, as structured data. When `WEBHOOK_ADMIN_TOKEN` is set in the MCP server's environment, the tools SHALL send it as a bearer token. The tools SHALL accept phone numbers and JIDs for chats and senders exactly as the REST API does.
+The MCP server SHALL offer the tools `create_listener`, `list_listeners`, `delete_listener`, `set_listener_enabled` and `test_listener`, which call the bridge's listener endpoints and return their result, including validation errors, as structured data. They SHALL authenticate to the bridge as every other bridge call does (see `remote-mcp-access`, "Configurable bridge address and token"). The tools SHALL accept phone numbers and JIDs for chats and senders exactly as the REST API does.
 
 #### Scenario: Create a listener from an MCP client
 - **WHEN** an MCP client calls `create_listener` with `name: "Ana"`, `senders: ["5215512345678"]` and `webhook_url: "http://127.0.0.1:5678/webhook/wa"`
