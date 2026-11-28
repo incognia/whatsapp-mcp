@@ -9,11 +9,14 @@ carry the same remote token (whatsapp.bridge_headers), so the bridge applies its
 import hmac
 import ipaddress
 import os
+import re
 from dataclasses import dataclass
-from typing import Mapping, Optional
+from typing import Mapping, Optional, Tuple
 
 DEFAULT_MCP_PORT = 8765
 MIN_REMOTE_TOKEN_LENGTH = 32  # the bridge refuses shorter remote tokens too
+_HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_HOST_NAME = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*")
 
 
 class ConfigError(ValueError):
@@ -26,6 +29,7 @@ class TransportConfig:
     bind: Optional[str] = None
     port: int = DEFAULT_MCP_PORT
     token: Optional[str] = None
+    allowed_hosts: Tuple[str, ...] = ()  # exact host names accepted besides the bind address
 
 
 def http_mode(env: Mapping[str, str] = os.environ) -> bool:
@@ -66,7 +70,16 @@ def load_transport_config(env: Mapping[str, str] = os.environ) -> TransportConfi
         raise ConfigError("WHATSAPP_REMOTE_TOKEN is required with WHATSAPP_MCP_TRANSPORT=http")
     if len(token) < MIN_REMOTE_TOKEN_LENGTH:
         raise ConfigError(f"WHATSAPP_REMOTE_TOKEN must be at least {MIN_REMOTE_TOKEN_LENGTH} characters")
-    return TransportConfig("http", bind=str(address), port=port, token=token)
+    allowed_hosts = []
+    for entry in env.get("WHATSAPP_MCP_ALLOWED_HOSTS", "").split(","):
+        name = entry.strip().lower().rstrip(".")
+        if not name:
+            continue
+        if not _HOST_NAME.fullmatch(name):
+            raise ConfigError(f"WHATSAPP_MCP_ALLOWED_HOSTS: {entry.strip()!r} is not a host name "
+                              "(list exact names, such as the Tailscale MagicDNS name; no wildcards)")
+        allowed_hosts.append(name)
+    return TransportConfig("http", bind=str(address), port=port, token=token, allowed_hosts=tuple(allowed_hosts))
 
 
 def _host_without_port(host: str) -> str:
@@ -79,9 +92,13 @@ def _host_without_port(host: str) -> str:
     return host
 
 
-def _same_address(host: str, bind: str) -> bool:
+def _host_allowed(host: str, bind: str, names: Tuple[str, ...] = ()) -> bool:
+    """Whether a Host header names the bind address or one of the listed host names."""
+    host = _host_without_port(host).lower().rstrip(".")
+    if host in names:
+        return True
     try:
-        return ipaddress.ip_address(_host_without_port(host)) == ipaddress.ip_address(bind)
+        return ipaddress.ip_address(host) == ipaddress.ip_address(bind)
     except ValueError:
         return False
 
@@ -89,10 +106,11 @@ def _same_address(host: str, bind: str) -> bool:
 class RemoteAccessMiddleware:
     """ASGI middleware run before any MCP handling: Origin and Host checks (403), then the bearer token (401)."""
 
-    def __init__(self, app, token: str, bind: str):
+    def __init__(self, app, token: str, bind: str, allowed_hosts: Tuple[str, ...] = ()):
         self.app = app
         self.token = token.encode()
         self.bind = bind
+        self.allowed_hosts = tuple(allowed_hosts)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -100,7 +118,7 @@ class RemoteAccessMiddleware:
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
         if "origin" in headers:
             return await _reply(send, 403, "requests from web pages are not allowed")
-        if not _same_address(headers.get("host", ""), self.bind):
+        if not _host_allowed(headers.get("host", ""), self.bind, self.allowed_hosts):
             return await _reply(send, 403, "unexpected Host header")
         scheme, _, given = headers.get("authorization", "").partition(" ")
         if scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), self.token):
@@ -123,10 +141,13 @@ def build_http_app(mcp, config: TransportConfig):
     mcp.settings.host = config.bind
     mcp.settings.port = config.port
     host = f"[{config.bind}]" if ":" in config.bind else config.bind
-    # The SDK's own rebinding check, aligned with ours: the bind address only, and no browser origin
+    hosts = [host, *config.allowed_hosts]
+    # The SDK's own rebinding check, aligned with ours: the bind address and the listed names only,
+    # and no browser origin
     mcp.settings.transport_security = TransportSecuritySettings(
-        enable_dns_rebinding_protection=True, allowed_hosts=[host, f"{host}:*"], allowed_origins=[])
-    return RemoteAccessMiddleware(mcp.streamable_http_app(), config.token, config.bind)
+        enable_dns_rebinding_protection=True, allowed_hosts=[h for name in hosts for h in (name, f"{name}:*")],
+        allowed_origins=[])
+    return RemoteAccessMiddleware(mcp.streamable_http_app(), config.token, config.bind, config.allowed_hosts)
 
 
 def serve_http(mcp, config: TransportConfig):  # pragma: no cover - exercised by the smoke test

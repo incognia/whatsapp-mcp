@@ -195,3 +195,40 @@ def test_tool_results_are_not_validated_against_loose_annotations(load_main, sto
     for tool, args in [("list_messages", {"chat_jid": CHAT, "include_context": False}),
                        ("list_chats", {}), ("get_chat", {"chat_jid": CHAT}), ("search_contacts", {"query": "Luis"})]:
         asyncio.run(main.mcp.call_tool(tool, args))  # raises ToolError on a validation failure
+
+
+# Host names accepted besides the bind address (WHATSAPP_MCP_ALLOWED_HOSTS)
+
+NAME = "mac.tailnet-0000.ts.net"
+
+
+def test_allowed_hosts_parsed():
+    cfg = load_transport_config(http_env(WHATSAPP_MCP_ALLOWED_HOSTS=f" {NAME.upper()}. , ,other.example "))
+    assert cfg.allowed_hosts == (NAME, "other.example")
+    assert load_transport_config(http_env()).allowed_hosts == ()
+
+
+@pytest.mark.parametrize("entry", ["*.ts.net", "mac.*.ts.net", "http://mac.ts.net", "mac.ts.net:8765", "-bad.example"])
+def test_invalid_allowed_host_refused(entry):
+    with pytest.raises(ConfigError) as err:
+        load_transport_config(http_env(WHATSAPP_MCP_ALLOWED_HOSTS=entry))
+    assert "WHATSAPP_MCP_ALLOWED_HOSTS" in str(err.value)
+
+
+def test_listed_name_served_and_others_refused():
+    client = TestClient(RemoteAccessMiddleware(ok_app, TOKEN, BIND, (NAME,)), base_url=f"http://{BIND}:8765")
+    assert client.post("/mcp", headers={**auth(), "Host": f"{NAME}:8765"}).status_code == 200
+    assert client.post("/mcp", headers={**auth(), "Host": NAME.upper()}).status_code == 200
+    assert client.post("/mcp", headers={**auth(), "Host": f"{BIND}:8765"}).status_code == 200
+    assert client.post("/mcp", headers={**auth(), "Host": "evil.tailnet-0000.ts.net:8765"}).status_code == 403
+    assert client.post("/mcp", headers={"Host": f"{NAME}:8765"}).status_code == 401
+
+
+def test_session_through_the_listed_name(load_main):
+    env = http_env(WHATSAPP_MCP_ALLOWED_HOSTS=NAME)
+    main = load_main(**env)
+    app = remote_http.build_http_app(main.mcp, load_transport_config(env))
+    with TestClient(app, base_url=f"http://{NAME}:8765") as client:
+        init = client.post("/mcp", headers={**MCP_HEADERS, **auth()}, json=rpc(1, "initialize", {
+            "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}))
+        assert init.status_code == 200, init.text
