@@ -3,6 +3,12 @@
 **Note:** All dates are in Mexico City CST (UTC-6).
 
 <!-- markdownlint-disable MD013 MD024 MD022 MD032 -->
+## [2026-12-13] - Dependency refresh and dedicated host plan
+
+- docs: add the `linux-dedicated-host` OpenSpec change (proposal, design, tasks and four new delta specs: `bridge-unattended-mode`, `container-deployment`, `host-provisioning` and `ssh-mcp-access`), which plans running the bridge and the remote MCP server in rootless Podman containers on a dedicated Proxmox VM reachable over Tailscale, with full MCP access through a restricted SSH key, a Terraform configuration for the VM and a bridge mode that never starts linking by itself under a service manager
+- chore: refresh `whatsapp-mcp-server/uv.lock` within the existing constraints, including `mcp` 1.30.0, with newer `starlette` (1.10.0 for every Python version, replacing the split with 0.46.1), `uvicorn` (0.56.0), `pydantic` (2.14.4, with `pydantic-settings` 2.16.4), `pytest` (9.2.0) and the rest of the transitive dependencies
+- build: update the bridge's Go dependencies, with `whatsmeow` moving to `v0.0.0-20261209130540` and `go-sqlite3` to v1.14.55, refresh the indirect modules in `go.mod` and `go.sum`, and pin `toolchain go1.27.5`
+
 ## [2026-11-27] - Authenticated API and remote access over Tailscale
 
 - docs: archive the completed `muse-remote-access` OpenSpec change as `openspec/changes/archive/2026-11-27-muse-remote-access/`, its delta specs already synced into the main specs, leaving no active changes
